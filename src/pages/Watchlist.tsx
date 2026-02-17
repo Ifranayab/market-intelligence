@@ -1,17 +1,19 @@
-import { useState } from "react";
+"use client";
+
+import { useEffect, useState } from "react";
 import {
   Star,
-  StarOff,
   TrendingUp,
   TrendingDown,
   Minus,
-  AlertCircle,
   Bell,
   Brain,
   ArrowUpDown,
   Filter,
 } from "lucide-react";
+
 import { cn } from "@/lib/utils";
+import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -27,9 +29,7 @@ import { ConfidenceRing } from "@/components/dashboard/ConfidenceRing";
 type Signal = "buy" | "hold" | "sell";
 
 interface WatchlistStock {
-  id: string;
   ticker: string;
-  name: string;
   price: number;
   change: number;
   changePercent: number;
@@ -39,71 +39,9 @@ interface WatchlistStock {
   alerts: string[];
 }
 
-const mockWatchlist: WatchlistStock[] = [
-  {
-    id: "1",
-    ticker: "INFY",
-    name: "Infosys",
-    price: 1847.5,
-    change: 23.45,
-    changePercent: 1.29,
-    recommendation: "buy",
-    confidence: 78,
-    lastUpdated: "5 min ago",
-    alerts: ["Signal strengthened"],
-  },
-  {
-    id: "2",
-    ticker: "TCS",
-    name: "Tata Consultancy Services",
-    price: 3892.15,
-    change: -12.3,
-    changePercent: -0.31,
-    recommendation: "hold",
-    confidence: 62,
-    lastUpdated: "10 min ago",
-    alerts: [],
-  },
-  {
-    id: "3",
-    ticker: "WIPRO",
-    name: "Wipro Limited",
-    price: 412.8,
-    change: -8.65,
-    changePercent: -2.05,
-    recommendation: "sell",
-    confidence: 71,
-    lastUpdated: "2 min ago",
-    alerts: ["Sentiment changed", "Risk increased"],
-  },
-  {
-    id: "4",
-    ticker: "HCLTECH",
-    name: "HCL Technologies",
-    price: 1523.4,
-    change: 18.9,
-    changePercent: 1.26,
-    recommendation: "buy",
-    confidence: 74,
-    lastUpdated: "8 min ago",
-    alerts: [],
-  },
-  {
-    id: "5",
-    ticker: "TECHM",
-    name: "Tech Mahindra",
-    price: 1287.65,
-    change: 5.2,
-    changePercent: 0.41,
-    recommendation: "hold",
-    confidence: 58,
-    lastUpdated: "15 min ago",
-    alerts: ["Signal weakened"],
-  },
-];
-
 const Watchlist = () => {
-  const [watchlist, setWatchlist] = useState(mockWatchlist);
+  const [watchlist, setWatchlist] = useState<WatchlistStock[]>([]);
+  const [loading, setLoading] = useState(true);
 
   const signalConfig = {
     buy: {
@@ -123,9 +61,93 @@ const Watchlist = () => {
     },
   };
 
-  const removeFromWatchlist = (id: string) => {
-    setWatchlist(watchlist.filter((stock) => stock.id !== id));
+  // 🔹 Load watchlist from Supabase
+  useEffect(() => {
+    async function loadWatchlist() {
+      setLoading(true);
+
+      const { data: auth } = await supabase.auth.getUser();
+      if (!auth.user) {
+        setLoading(false);
+        return;
+      }
+
+      // 1️⃣ Get user watchlist tickers
+      const { data: watchlistRows } = await supabase
+        .from("watchlist")
+        .select("ticker")
+        .eq("user_id", auth.user.id);
+
+      if (!watchlistRows || watchlistRows.length === 0) {
+        setWatchlist([]);
+        setLoading(false);
+        return;
+      }
+
+      const tickers = watchlistRows.map((w) => w.ticker);
+
+      // 2️⃣ Get latest stock data
+      const { data: stocks } = await supabase
+        .from("latest_market_intelligence")
+        .select("*")
+        .in("Ticker", tickers);
+
+      if (!stocks) {
+        setLoading(false);
+        return;
+      }
+
+      // 3️⃣ Transform data for UI
+      const transformed: WatchlistStock[] = stocks.map((s) => {
+        const change = s.Close - s.Open;
+        const changePercent = (change / s.Open) * 100;
+
+        return {
+          ticker: s.Ticker,
+          price: s.Close,
+          change,
+          changePercent,
+          recommendation: s.Market_Regime?.toLowerCase().includes("bull")
+            ? "buy"
+            : s.Market_Regime?.toLowerCase().includes("neutral")
+            ? "hold"
+            : "sell",
+          confidence: Math.round(s.ML_Confidence * 100),
+          lastUpdated: "Just now",
+          alerts: [],
+        };
+      });
+
+      setWatchlist(transformed);
+      setLoading(false);
+    }
+
+    loadWatchlist();
+  }, []);
+
+  // 🔹 Remove from watchlist
+  const removeFromWatchlist = async (ticker: string) => {
+    const { data: auth } = await supabase.auth.getUser();
+    if (!auth.user) return;
+
+    await supabase
+      .from("watchlist")
+      .delete()
+      .eq("user_id", auth.user.id)
+      .eq("ticker", ticker);
+
+    setWatchlist((prev) =>
+      prev.filter((stock) => stock.ticker !== ticker)
+    );
   };
+
+  if (loading) {
+    return (
+      <div className="p-10 text-center text-muted-foreground animate-pulse">
+        Loading watchlist…
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -149,34 +171,19 @@ const Watchlist = () => {
         </div>
       </div>
 
-      {/* Portfolio AI Insight */}
+      {/* AI Insight */}
       <div className="glass-card p-6">
         <div className="flex items-start gap-4">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 animate-pulse-glow">
             <Brain className="h-6 w-6 text-primary" />
           </div>
           <div className="flex-1">
-            <h3 className="text-lg font-semibold mb-2">Agent Portfolio Insight</h3>
-            <div className="space-y-2 text-sm">
-              <div className="flex items-center gap-2">
-                <div className="h-2 w-2 rounded-full bg-positive" />
-                <span>
-                  <strong className="text-positive">Increase exposure</strong> to Infosys and HCL Tech — strong technical signals
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="h-2 w-2 rounded-full bg-negative" />
-                <span>
-                  <strong className="text-negative">Reduce exposure</strong> to Wipro — deteriorating sentiment and weak momentum
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="h-2 w-2 rounded-full bg-warning" />
-                <span>
-                  <strong className="text-warning">Maintain position</strong> in TCS and Tech Mahindra — await clearer signals
-                </span>
-              </div>
-            </div>
+            <h3 className="text-lg font-semibold mb-2">
+              Agent Portfolio Insight
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              AI insights will adapt automatically based on your watchlist.
+            </p>
           </div>
         </div>
       </div>
@@ -185,14 +192,13 @@ const Watchlist = () => {
       <div className="glass-card overflow-hidden">
         <Table>
           <TableHeader>
-            <TableRow className="hover:bg-transparent">
+            <TableRow>
               <TableHead className="w-12"></TableHead>
               <TableHead>Stock</TableHead>
               <TableHead className="text-right">Price</TableHead>
               <TableHead className="text-right">Change</TableHead>
               <TableHead className="text-center">Recommendation</TableHead>
               <TableHead className="text-center">Confidence</TableHead>
-              <TableHead>Alerts</TableHead>
               <TableHead className="text-right">Updated</TableHead>
             </TableRow>
           </TableHeader>
@@ -204,7 +210,7 @@ const Watchlist = () => {
 
               return (
                 <TableRow
-                  key={stock.id}
+                  key={stock.ticker}
                   className="hover:bg-secondary/30 cursor-pointer animate-fade-in"
                   style={{ animationDelay: `${index * 50}ms` }}
                 >
@@ -213,22 +219,20 @@ const Watchlist = () => {
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8"
-                      onClick={() => removeFromWatchlist(stock.id)}
+                      onClick={() => removeFromWatchlist(stock.ticker)}
                     >
                       <Star className="h-4 w-4 fill-warning text-warning" />
                     </Button>
                   </TableCell>
+
                   <TableCell>
-                    <div>
-                      <p className="font-medium">{stock.name}</p>
-                      <p className="text-xs text-muted-foreground font-mono">
-                        {stock.ticker}
-                      </p>
-                    </div>
+                    <p className="font-medium">{stock.ticker}</p>
                   </TableCell>
-                  <TableCell className="text-right font-mono font-medium">
-                    ₹{stock.price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+
+                  <TableCell className="text-right font-mono">
+                    ₹{stock.price.toFixed(2)}
                   </TableCell>
+
                   <TableCell className="text-right">
                     <span
                       className={cn(
@@ -245,43 +249,23 @@ const Watchlist = () => {
                       {stock.changePercent.toFixed(2)}%
                     </span>
                   </TableCell>
+
                   <TableCell className="text-center">
                     <Badge className={cn("gap-1", signal.className)}>
                       <SignalIcon className="h-3 w-3" />
                       {signal.label}
                     </Badge>
                   </TableCell>
+
                   <TableCell className="text-center">
-                    <div className="flex justify-center">
-                      <ConfidenceRing
-                        value={stock.confidence}
-                        signal={stock.recommendation}
-                        size={50}
-                        strokeWidth={4}
-                      />
-                    </div>
+                    <ConfidenceRing
+                      value={stock.confidence}
+                      signal={stock.recommendation}
+                      size={50}
+                      strokeWidth={4}
+                    />
                   </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {stock.alerts.map((alert, i) => (
-                        <Badge
-                          key={i}
-                          variant="outline"
-                          className={cn(
-                            "text-[10px] gap-1",
-                            alert.includes("Risk") || alert.includes("weakened")
-                              ? "text-negative border-negative/30"
-                              : alert.includes("strengthened")
-                              ? "text-positive border-positive/30"
-                              : "text-warning border-warning/30"
-                          )}
-                        >
-                          <Bell className="h-2.5 w-2.5" />
-                          {alert}
-                        </Badge>
-                      ))}
-                    </div>
-                  </TableCell>
+
                   <TableCell className="text-right text-xs text-muted-foreground">
                     {stock.lastUpdated}
                   </TableCell>
